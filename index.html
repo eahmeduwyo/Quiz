@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>Wildfires & Fire Stations</title>
+    <style>
+      html, body { height: 100%; margin: 0; font-family: Roboto, sans-serif; }
+      #map { height: 100%; width: 100%; }
+      #floating-panel {
+        position: absolute;
+        top: 10px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 5;
+        background-color: #fff;
+        padding: 10px 16px;
+        border: 1px solid #999;
+        border-radius: 6px;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+        text-align: center;
+      }
+      label { font-size: 13px; display: block; margin-top: 4px; }
+      #info-panel {
+        position: absolute;
+        bottom: 15px;
+        left: 80%;
+        transform: translateX(-50%);
+        background: #fff;
+        border: 1px solid #ccc;
+        padding: 10px 14px;
+        max-width: 440px;
+        border-radius: 6px;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.2);
+        font-size: 13px;
+        line-height: 1.4;
+      }
+      select {
+        font-size: 13px;
+        margin-top: 6px;
+        padding: 4px 6px;
+        border-radius: 4px;
+        border: 1px solid #999;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="floating-panel">
+      <b>Layer Controls</b><br>
+      <label><input type="checkbox" id="toggle-fire-markers" checked> Wildfire Markers</label>
+      <label><input type="checkbox" id="toggle-station-markers" checked> Fire Station Markers</label>
+      <label><input type="checkbox" id="toggle-routes"> Show Nearest Routes</label>
+      <br>
+      <b>Map Type:</b>
+      <select id="mapType">
+        <option value="roadmap">Street View</option>
+        <option value="satellite">Satellite View</option>
+        <option value="hybrid">Hybrid</option>
+        <option value="terrain">Terrain</option>
+      </select>
+    </div>
+
+    <div id="map"></div>
+
+    <div id="info-panel">
+      <b>Dataset Descriptions:</b>
+      <p><strong>Wildfire Incidents:</strong> Represents active or recent wildfires across Wyoming and nearby states. Each includes its coordinates, burned area (acres), and containment percentage. They illustrate emergency hotspots requiring response.</p>
+      <p><strong>Fire Stations:</strong> Shows regional fire service departments responsible for wildfire mitigation and rescue operations. Their proximity to fire incidents determines response efficiency.</p>
+      <p><strong>Relationship & Analysis:</strong> For every wildfire, the system finds its nearest fire station using the Haversine formula and draws a connecting line. This helps estimate which stations can reach fire sites faster, indicating preparedness and regional coverage.</p>
+    </div>
+
+    <script>
+      const wildfires = [
+        { name: "Wildfire 1", lat: 41.311, lon: -105.591, acres: 4200, containment: 62 },
+        { name: "Wildfire 2", lat: 40.560, lon: -105.585, acres: 980, containment: 72 },
+        { name: "Wildfire 3", lat: 42.756, lon: -108.732, acres: 17850, containment: 45 },
+        { name: "Wildfire 4", lat: 43.190, lon: -110.801, acres: 640, containment: 91 },
+        { name: "Wildfire 5", lat: 41.139, lon: -104.820, acres: 3050, containment: 55 }
+      ];
+
+      const fireStations = [
+        { name: "Laramie Fire Dept", lat: 41.32859907503403, lon: -105.55800758504004 },
+        { name: "Cheyenne Fire Dept", lat: 41.13656797560887, lon: -104.82293834806896 },
+        { name: "Casper Fire Dept", lat: 42.81575398745061, lon: -106.40053127081606 },
+        { name: "Riverton Fire Dept", lat: 43.03774824227007, lon: -108.40294990080231 },
+        { name: "Jackson Hole Fire Dept", lat: 43.911535116971336, lon: -110.80635450421279 }
+      ];
+
+      let map;
+      let fireMarkers = [], stationMarkers = [];
+      let nearestLine = null, nearestEnabled = false;
+
+      async function initMap() {
+        const { Map } = await google.maps.importLibrary("maps");
+        const myLatlng = { lat: 42.0, lng: -107.0 };
+        map = new google.maps.Map(document.getElementById("map"), {
+          zoom: 6,
+          center: myLatlng,
+          mapTypeId: "roadmap"
+        });
+
+        const fireInfo = new google.maps.InfoWindow();
+        const stationInfo = new google.maps.InfoWindow();
+
+        wildfires.forEach(w => {
+          const marker = new google.maps.Marker({
+            position: { lat: w.lat, lng: w.lon },
+            map,
+            title: w.name,
+            icon: { url: "http://maps.google.com/mapfiles/ms/icons/red-dot.png" }
+          });
+          marker.addListener("click", () => {
+            fireInfo.setContent(`<b>${w.name}</b><br>Size: ${w.acres.toLocaleString()} acres<br>Containment: ${w.containment}%`);
+            fireInfo.open(map, marker);
+            if (nearestEnabled) {
+              const nearestObj = findNearestStation(marker);
+              drawNearestLine(marker, nearestObj, stationInfo);
+            }
+          });
+          fireMarkers.push(marker);
+        });
+
+        fireStations.forEach(s => {
+          const marker = new google.maps.Marker({
+            position: { lat: s.lat, lng: s.lon },
+            map,
+            title: s.name,
+            icon: { url: "http://maps.google.com/mapfiles/ms/icons/blue-dot.png" }
+          });
+          marker.addListener("click", () => {
+            stationInfo.setContent(`<b> ${s.name}</b>`);
+            stationInfo.open(map, marker);
+          });
+          stationMarkers.push(marker);
+        });
+
+        document.getElementById("toggle-fire-markers").onchange = (e) =>
+          fireMarkers.forEach(m => m.setMap(e.target.checked ? map : null));
+        document.getElementById("toggle-station-markers").onchange = (e) =>
+          stationMarkers.forEach(m => m.setMap(e.target.checked ? map : null));
+
+        document.getElementById("toggle-routes").onchange = (e) => {
+          nearestEnabled = e.target.checked;
+          if (!nearestEnabled && nearestLine) {
+            nearestLine.setMap(null);
+            nearestLine = null;
+          }
+        };
+
+        document.getElementById("mapType").addEventListener("change", (e) => {
+          map.setMapTypeId(e.target.value);
+        });
+
+        const results = analyzeDistances();
+        console.log(results);
+      }
+
+      function haversineKm(a, b) {
+        const R = 6371;
+        const toRad = d => (d * Math.PI) / 180;
+        const dLat = toRad(b.lat - a.lat);
+        const dLon = toRad(b.lon - a.lon);
+        const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLon / 2) ** 2;
+        return 2 * R * Math.asin(Math.sqrt(h));
+      }
+
+      function findNearestStation(fireMarker) {
+        const fire = { lat: fireMarker.getPosition().lat(), lon: fireMarker.getPosition().lng() };
+        let best = null, bestKm = Infinity;
+        stationMarkers.forEach(s => {
+          const km = haversineKm(fire, { lat: s.getPosition().lat(), lon: s.getPosition().lng() });
+          if (km < bestKm) { bestKm = km; best = s; }
+        });
+        return { marker: best, km: bestKm };
+      }
+
+      function drawNearestLine(fireMarker, nearestObj, stationInfo) {
+        if (nearestLine) nearestLine.setMap(null);
+        if (!nearestObj || !nearestObj.marker) return;
+        nearestLine = new google.maps.Polyline({
+          path: [fireMarker.getPosition(), nearestObj.marker.getPosition()],
+          map,
+          strokeColor: "#000",
+          strokeWeight: 3,
+          strokeOpacity: 0.9,
+        });
+        stationInfo.setContent(`<b>Nearest Fire Station:</b> ${nearestObj.marker.getTitle()}<br>Distance: ${nearestObj.km.toFixed(1)} km`);
+        stationInfo.open(map, nearestObj.marker);
+      }
+
+      function analyzeDistances() {
+        let total = 0, min = Infinity, max = 0;
+        wildfires.forEach(w => {
+          const fire = { lat: w.lat, lon: w.lon };
+          let nearest = Infinity;
+          fireStations.forEach(s => {
+            const km = haversineKm(fire, s);
+            if (km < nearest) nearest = km;
+          });
+          total += nearest;
+          min = Math.min(min, nearest);
+          max = Math.max(max, nearest);
+        });
+        const avg = (total / wildfires.length).toFixed(1);
+        alert(`Average nearest station distance: ${avg} km (min: ${min.toFixed(1)}, max: ${max.toFixed(1)})`);
+        return { avg, min, max };
+      }
+    </script>
+
+    <script async src="https://maps.googleapis.com/maps/api/js?key=AIzaSyCzvhaJ6KzjpVKUjWtXZhXhCfjFkUk6DNw&callback=initMap"></script>
+  </body>
+</html>
